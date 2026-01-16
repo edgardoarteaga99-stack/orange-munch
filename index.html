@@ -1,0 +1,654 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1" />
+  <title>Orange Munch 🍊🐛🌀</title>
+
+  <style>
+    :root { color-scheme: dark; }
+    body{
+      margin:0; background:#0b0f1a; color:#e9eefc;
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, Arial;
+      display:flex; flex-direction:column; align-items:center; gap:10px; padding:14px;
+      -webkit-user-select:none; user-select:none;
+    }
+    .wrap{ width:min(560px, 96vw); }
+    canvas{
+      width:100%; height:auto; display:block;
+      background: radial-gradient(120% 80% at 50% 0%, #1a3b8f 0%, #0b1b46 45%, #08112c 100%);
+      border:2px solid rgba(255,255,255,.15); border-radius:14px;
+      box-shadow: 0 14px 40px rgba(0,0,0,.45);
+      touch-action:none;
+    }
+    .hud{ display:flex; flex-wrap:wrap; gap:8px; align-items:center; justify-content:space-between; margin-top:10px; }
+    .pill{
+      background: rgba(255,255,255,.08); border:1px solid rgba(255,255,255,.14);
+      padding:8px 10px; border-radius:999px; font-size:14px;
+    }
+    .btns{ display:flex; gap:8px; flex-wrap:wrap; }
+    button{
+      background:#ff7a00; border:none; color:#111; padding:10px 12px; border-radius:10px;
+      font-weight:900; cursor:pointer;
+    }
+    button.secondary{ background: rgba(255,255,255,.10); color:#e9eefc; border:1px solid rgba(255,255,255,.14); font-weight:700; }
+    .small{ opacity:.9; font-size:13px; line-height:1.25; margin-top:10px; }
+    .controls{
+      display:grid; grid-template-columns: 1fr 1fr 1fr; gap:10px; margin-top:10px;
+      width: min(560px, 96vw);
+    }
+    .controls button{
+      padding:16px 0; font-size:18px; border-radius:14px;
+      box-shadow: 0 10px 18px rgba(0,0,0,.25);
+    }
+    .controls .blank{ visibility:hidden; }
+  </style>
+</head>
+
+<body>
+  <div class="wrap">
+    <canvas id="game" width="560" height="560"></canvas>
+
+    <div class="hud">
+      <div class="pill" id="stats">Puntos: 0 · Nivel: 1 · Naranjas: 0/0 · Récord: 0</div>
+      <div class="btns">
+        <button id="startBtn">Iniciar</button>
+        <button class="secondary" id="pauseBtn">Pausa</button>
+        <button class="secondary" id="resetBtn">Reiniciar</button>
+        <button class="secondary" id="soundBtn">Sonido: ON</button>
+      </div>
+    </div>
+
+    <div class="small">
+      🎮 Flechas / WASD (iPad teclado) · En iPhone: botones abajo.<br/>
+      🍊 Come <b>todas</b> las naranjas para activar el 🌀 portal.<br/>
+      🧱 Pared = rebota · 🐛 Cuerpo = 💀 Game Over (reinicia Nivel 1)
+    </div>
+  </div>
+
+  <div class="controls">
+    <button class="blank"></button>
+    <button id="upBtn">⬆️</button>
+    <button class="blank"></button>
+    <button id="leftBtn">⬅️</button>
+    <button id="downBtn">⬇️</button>
+    <button id="rightBtn">➡️</button>
+  </div>
+
+<script>
+(() => {
+  // ===== CANVAS =====
+  const canvas = document.getElementById("game");
+  const ctx = canvas.getContext("2d", { alpha:true });
+
+  const W = canvas.width, H = canvas.height;
+  const GRID = 28;
+  const CELL = W / GRID;
+
+  // velocidad (controlable)
+  const TICK_BASE = 180;
+  let tickMs = TICK_BASE;
+
+  // ===== AUDIO (Mac + iOS) =====
+  let audioCtx = null;
+  let soundOn = true;
+  let audioUnlocked = false;
+
+  function ensureAudio(){
+    if(!soundOn) return;
+    if(!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    if(audioCtx.state === "suspended") audioCtx.resume().catch(()=>{});
+  }
+
+  function unlockAudio(){
+    if(audioUnlocked) return;
+    try{
+      ensureAudio();
+      if(!audioCtx) return;
+
+      // “silence tick” para desbloquear en iOS/Safari
+      const t = audioCtx.currentTime;
+      const o = audioCtx.createOscillator();
+      const g = audioCtx.createGain();
+      g.gain.setValueAtTime(0.00001, t);
+      o.frequency.setValueAtTime(440, t);
+      o.connect(g); g.connect(audioCtx.destination);
+      o.start(t);
+      o.stop(t+0.02);
+
+      audioUnlocked = true;
+    }catch(e){}
+  }
+
+  function beep(freq=440, dur=0.06, type="sine", gain=0.05){
+    if(!soundOn) return;
+    try{
+      unlockAudio();
+      ensureAudio();
+      if(!audioCtx) return;
+
+      const t = audioCtx.currentTime;
+      const o = audioCtx.createOscillator();
+      const g = audioCtx.createGain();
+      o.type = type;
+      o.frequency.value = freq;
+
+      g.gain.setValueAtTime(0, t);
+      g.gain.linearRampToValueAtTime(gain, t+0.005);
+      g.gain.linearRampToValueAtTime(0, t+dur);
+
+      o.connect(g); g.connect(audioCtx.destination);
+      o.start(t);
+      o.stop(t+dur+0.02);
+    }catch(e){}
+  }
+
+  function chew(){
+    if(!soundOn) return;
+    try{
+      unlockAudio();
+      ensureAudio();
+      if(!audioCtx) return;
+      const t = audioCtx.currentTime;
+
+      const bite = (dt, f1, f2) => {
+        const o = audioCtx.createOscillator();
+        const g = audioCtx.createGain();
+        o.type = "square";
+        o.frequency.setValueAtTime(f1, t+dt);
+        o.frequency.exponentialRampToValueAtTime(f2, t+dt+0.06);
+
+        g.gain.setValueAtTime(0.0001, t+dt);
+        g.gain.exponentialRampToValueAtTime(0.08, t+dt+0.01);
+        g.gain.exponentialRampToValueAtTime(0.0001, t+dt+0.08);
+
+        o.connect(g); g.connect(audioCtx.destination);
+        o.start(t+dt);
+        o.stop(t+dt+0.09);
+      };
+
+      bite(0.00, 520, 260);
+      bite(0.10, 480, 240);
+    }catch(e){}
+  }
+
+  function wallTock(){ beep(180, 0.03, "square", 0.03); }
+
+  // ===== UI =====
+  const uiStats = document.getElementById("stats");
+  const startBtn = document.getElementById("startBtn");
+  const pauseBtn = document.getElementById("pauseBtn");
+  const resetBtn = document.getElementById("resetBtn");
+  const soundBtn = document.getElementById("soundBtn");
+
+  let running = false;
+  let paused = false;
+  let lastTick = 0;
+
+  let level = 1;
+  let score = 0;
+  let high = Number(localStorage.getItem("orangeMunchHigh") || 0);
+
+  let worm, dir, nextDir, grow;
+  let oranges = [];
+  let walls = new Set();
+  let portal = { x: 0, y: 0, active: false };
+
+  // ===== HELPERS =====
+  const key = (x,y)=>`${x},${y}`;
+  const inside = (x,y)=> x>=0 && x<GRID && y>=0 && y<GRID;
+  const randInt = (a,b)=> Math.floor(Math.random()*(b-a+1))+a;
+
+  function orangesTotal(){ return (12 + (level-1)*4); }
+  function eatenCount(){ return orangesTotal() - oranges.length; }
+
+  function updateHUD(){
+    uiStats.textContent =
+      `Puntos: ${score} · Nivel: ${level} · Naranjas: ${eatenCount()}/${orangesTotal()} · Récord: ${high}`;
+  }
+
+  function setWallRect(x,y,w,h){
+    for(let yy=y; yy<y+h; yy++){
+      for(let xx=x; xx<x+w; xx++){
+        if(inside(xx,yy)) walls.add(key(xx,yy));
+      }
+    }
+  }
+
+  function buildLevel(n){
+    walls.clear();
+    portal.active = false;
+
+    // bordes
+    setWallRect(0,0,GRID,1);
+    setWallRect(0,GRID-1,GRID,1);
+    setWallRect(0,0,1,GRID);
+    setWallRect(GRID-1,0,1,GRID);
+
+    if(n===1){
+      setWallRect(2,4,10,2);
+      setWallRect(12,4,2,10);
+      setWallRect(4,14,18,2);
+      setWallRect(22,6,2,10);
+      setWallRect(6,22,16,2);
+      walls.delete(key(11,5));
+      walls.delete(key(12,13));
+      walls.delete(key(23,10));
+      walls.delete(key(14,15));
+      portal.x = 14; portal.y = 4;
+    } else if(n===2){
+      setWallRect(3,3,22,2);
+      setWallRect(3,7,2,18);
+      setWallRect(7,7,18,2);
+      setWallRect(23,9,2,16);
+      setWallRect(9,23,14,2);
+      walls.delete(key(14,4));
+      walls.delete(key(4,12));
+      walls.delete(key(24,16));
+      walls.delete(key(16,24));
+      portal.x = 20; portal.y = 6;
+    } else {
+      setWallRect(2,3,24,2);
+      setWallRect(2,7,2,18);
+      setWallRect(6,7,20,2);
+      setWallRect(24,9,2,16);
+      setWallRect(6,23,18,2);
+      setWallRect(10,11,2,10);
+      setWallRect(16,11,2,10);
+      walls.delete(key(14,4));
+      walls.delete(key(3,14));
+      walls.delete(key(25,16));
+      walls.delete(key(14,24));
+      portal.x = 14; portal.y = 6;
+    }
+  }
+
+  function resetWorm(){
+    worm = [
+      {x: 6, y: 8},
+      {x: 5, y: 8},
+      {x: 4, y: 8}
+    ];
+    dir = {x:1,y:0};
+    nextDir = {x:1,y:0};
+    grow = 0;
+  }
+
+  function cellFree(x,y){
+    if(walls.has(key(x,y))) return false;
+    if(worm.some(p => p.x===x && p.y===y)) return false;
+    if(portal.active && portal.x===x && portal.y===y) return false;
+    return true;
+  }
+
+  function spawnOranges(count){
+    oranges = [];
+    let tries = 0;
+    while(oranges.length < count && tries < 7000){
+      tries++;
+      const x = randInt(1, GRID-2);
+      const y = randInt(1, GRID-2);
+      if(cellFree(x,y) && !oranges.some(o=>o.x===x && o.y===y)){
+        oranges.push({x,y});
+      }
+    }
+  }
+
+  function startLevel(n){
+    level = n;
+    buildLevel(level);
+    resetWorm();
+    spawnOranges(orangesTotal());
+
+    tickMs = Math.max(130, TICK_BASE - (level-1)*5);
+    updateHUD();
+
+    // arranque suave
+    const normal = tickMs;
+    tickMs = normal + 60;
+    setTimeout(() => { tickMs = normal; }, 1000);
+  }
+
+  // ===== INPUT =====
+  function setDir(nx,ny){
+    if(nx === -dir.x && ny === -dir.y) return;
+    nextDir = {x:nx,y:ny};
+  }
+
+  window.addEventListener("keydown", (e)=>{
+    const k = e.key.toLowerCase();
+    if(k==="arrowup" || k==="w") setDir(0,-1);
+    if(k==="arrowdown" || k==="s") setDir(0,1);
+    if(k==="arrowleft" || k==="a") setDir(-1,0);
+    if(k==="arrowright" || k==="d") setDir(1,0);
+    if(k===" "){ togglePause(); }
+  });
+
+  function bindBtn(el, nx, ny){
+    const go = (ev)=>{ ev.preventDefault(); unlockAudio(); setDir(nx,ny); };
+    el.addEventListener("pointerdown", go, {passive:false});
+    el.addEventListener("touchstart", go, {passive:false});
+    el.addEventListener("click", go);
+  }
+
+  bindBtn(document.getElementById("upBtn"), 0,-1);
+  bindBtn(document.getElementById("downBtn"), 0, 1);
+  bindBtn(document.getElementById("leftBtn"), -1,0);
+  bindBtn(document.getElementById("rightBtn"), 1,0);
+
+  function togglePause(){
+    if(!running) return;
+    paused = !paused;
+    draw(paused ? "⏸️ PAUSA" : "");
+  }
+
+  // ✅ Iniciar: desbloquea audio + beep de prueba
+  startBtn.onclick = () => {
+    unlockAudio();
+    if(soundOn) beep(660, 0.08, "sine", 0.09); // beep de prueba
+    if(!running){
+      running = true;
+      paused = false;
+      lastTick = performance.now();
+      draw("");
+    }
+  };
+
+  pauseBtn.onclick = () => togglePause();
+
+  resetBtn.onclick = () => {
+    unlockAudio();
+    score = 0;
+    running = false;
+    paused = false;
+    startLevel(1);
+    draw("Orange Munch 🍊🐛\nPulsa Iniciar");
+  };
+
+  soundBtn.onclick = () => {
+    unlockAudio();
+    soundOn = !soundOn;
+    soundBtn.textContent = `Sonido: ${soundOn ? "ON" : "OFF"}`;
+    if(soundOn) beep(520,0.06,"sine",0.07);
+  };
+
+  // ===== DRAW (redondeado sin roundRect) =====
+  function roundRectPath(x,y,w,h,r){
+    r = Math.min(r, w/2, h/2);
+    ctx.beginPath();
+    ctx.moveTo(x+r, y);
+    ctx.lineTo(x+w-r, y);
+    ctx.quadraticCurveTo(x+w, y, x+w, y+r);
+    ctx.lineTo(x+w, y+h-r);
+    ctx.quadraticCurveTo(x+w, y+h, x+w-r, y+h);
+    ctx.lineTo(x+r, y+h);
+    ctx.quadraticCurveTo(x, y+h, x, y+h-r);
+    ctx.lineTo(x, y+r);
+    ctx.quadraticCurveTo(x, y, x+r, y);
+    ctx.closePath();
+  }
+
+  function drawWallCell(x,y){
+    const px = x*CELL, py = y*CELL;
+    ctx.fillStyle = "#5b2a12";
+    roundRectPath(px, py, CELL, CELL, 8);
+    ctx.fill();
+    ctx.fillStyle = "rgba(0,0,0,.25)";
+    roundRectPath(px, py+CELL*0.62, CELL, CELL*0.38, 7);
+    ctx.fill();
+  }
+
+  function drawOrange(x,y){
+    const cx = x*CELL + CELL/2;
+    const cy = y*CELL + CELL/2;
+
+    ctx.beginPath();
+    ctx.fillStyle = "#ff7a00";
+    ctx.arc(cx,cy,CELL*0.38,0,Math.PI*2);
+    ctx.fill();
+
+    ctx.beginPath();
+    ctx.fillStyle = "rgba(255,255,255,.35)";
+    ctx.arc(cx - CELL*0.12, cy - CELL*0.10, CELL*0.12, 0, Math.PI*2);
+    ctx.fill();
+
+    ctx.beginPath();
+    ctx.fillStyle = "#2bd164";
+    ctx.ellipse(cx + CELL*0.10, cy - CELL*0.35, CELL*0.14, CELL*0.08, -0.6, 0, Math.PI*2);
+    ctx.fill();
+  }
+
+  function drawPortal(){
+    const cx = portal.x*CELL + CELL/2;
+    const cy = portal.y*CELL + CELL/2;
+
+    ctx.save();
+    ctx.translate(cx,cy);
+    ctx.beginPath();
+    ctx.fillStyle = "rgba(0,0,0,.85)";
+    ctx.arc(0,0,CELL*0.45,0,Math.PI*2);
+    ctx.fill();
+
+    ctx.strokeStyle = "rgba(180,220,255,.60)";
+    ctx.lineWidth = 2;
+    for(let i=0;i<4;i++){
+      ctx.beginPath();
+      ctx.arc(0,0,CELL*(0.15 + i*0.08), i*0.7, i*0.7 + Math.PI*1.2);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  function drawWorm(){
+    for(let i=worm.length-1; i>=0; i--){
+      const p = worm[i];
+      const px = p.x*CELL, py = p.y*CELL;
+      const t = i / Math.max(1, worm.length-1);
+
+      const r = Math.floor(50 - t*8);
+      const g = Math.floor(175 - t*30);
+      const b = Math.floor(255 - t*10);
+
+      ctx.fillStyle = `rgb(${r},${g},${b})`;
+      roundRectPath(px+2, py+2, CELL-4, CELL-4, 10);
+      ctx.fill();
+
+      ctx.strokeStyle = "rgba(0,0,0,.14)";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(px+CELL*0.28, py+CELL*0.72);
+      ctx.lineTo(px+CELL*0.72, py+CELL*0.72);
+      ctx.stroke();
+    }
+
+    // carita
+    const head = worm[0];
+    const hx = head.x*CELL, hy = head.y*CELL;
+    const faceX = hx + CELL/2;
+    const faceY = hy + CELL/2;
+
+    let ex1 = -CELL*0.12, ex2 = CELL*0.12, ey = -CELL*0.10;
+    if(dir.x===1){ ex1= CELL*0.05; ex2= CELL*0.20; ey=-CELL*0.08; }
+    if(dir.x===-1){ ex1= -CELL*0.20; ex2= -CELL*0.05; ey=-CELL*0.08; }
+    if(dir.y===1){ ex1= -CELL*0.12; ex2= CELL*0.12; ey= CELL*0.00; }
+    if(dir.y===-1){ ex1= -CELL*0.12; ex2= CELL*0.12; ey= -CELL*0.18; }
+
+    ctx.fillStyle = "#fff";
+    ctx.beginPath(); ctx.arc(faceX+ex1, faceY+ey, CELL*0.10, 0, Math.PI*2); ctx.fill();
+    ctx.beginPath(); ctx.arc(faceX+ex2, faceY+ey, CELL*0.10, 0, Math.PI*2); ctx.fill();
+
+    ctx.fillStyle = "#111";
+    ctx.beginPath(); ctx.arc(faceX+ex1, faceY+ey, CELL*0.045, 0, Math.PI*2); ctx.fill();
+    ctx.beginPath(); ctx.arc(faceX+ex2, faceY+ey, CELL*0.045, 0, Math.PI*2); ctx.fill();
+
+    ctx.strokeStyle = "rgba(10,10,10,.9)";
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(faceX, faceY+CELL*0.12, CELL*0.12, 0.2, Math.PI-0.2);
+    ctx.stroke();
+  }
+
+  function draw(overlayMsg=""){
+    ctx.clearRect(0,0,W,H);
+
+    // estrellitas
+    ctx.fillStyle = "rgba(255,255,255,.55)";
+    for(let i=0;i<50;i++){
+      const x = (i*97)%W;
+      const y = (i*53)%H;
+      ctx.fillRect(x, y, 2, 2);
+    }
+
+    // paredes
+    for(const s of walls){
+      const [x,y] = s.split(",").map(Number);
+      drawWallCell(x,y);
+    }
+
+    // naranjas
+    oranges.forEach(o => drawOrange(o.x,o.y));
+
+    // portal
+    if(portal.active) drawPortal();
+
+    // gusano
+    drawWorm();
+
+    if(overlayMsg){
+      ctx.save();
+      ctx.fillStyle = "rgba(0,0,0,.55)";
+      ctx.fillRect(0,0,W,H);
+      ctx.fillStyle = "#fff";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.font = "900 34px system-ui";
+      overlayMsg.split("\n").forEach((ln, idx)=>{
+        ctx.fillText(ln, W/2, H/2 + idx*44);
+      });
+      ctx.restore();
+    }
+  }
+
+  function gameOver(){
+    running = false;
+    paused = false;
+    beep(140,0.12,"sawtooth",0.08);
+    beep(90,0.14,"square",0.07);
+    draw("💀 GAME OVER\nReiniciando Nivel 1...");
+
+    setTimeout(() => {
+      score = 0;
+      startLevel(1);
+      running = true;
+      paused = false;
+      lastTick = performance.now();
+      draw("");
+    }, 900);
+  }
+
+  function nextLevel(){
+    beep(880,0.06,"sine",0.08);
+    beep(990,0.06,"sine",0.08);
+    startLevel(level+1);
+    draw("");
+  }
+
+  function step(){
+    dir = nextDir;
+
+    const head = worm[0];
+    const nx = head.x + dir.x;
+    const ny = head.y + dir.y;
+
+    // pared/borde -> rebote
+    if(!inside(nx,ny) || walls.has(key(nx,ny))){
+      wallTock();
+
+      const bx = head.x - dir.x;
+      const by = head.y - dir.y;
+
+      // si rebote no se puede, quieto
+      if(!inside(bx,by) || walls.has(key(bx,by))){
+        return;
+      }
+
+      // si rebote cae en cuerpo -> muere
+      if(worm.some((p,i)=> i>0 && p.x===bx && p.y===by)){
+        return gameOver();
+      }
+
+      worm.unshift({x:bx,y:by});
+      if(grow > 0) grow--;
+      else worm.pop();
+      updateHUD();
+      return;
+    }
+
+    // cuerpo -> game over
+    if(worm.some((p,i)=> i>0 && p.x===nx && p.y===ny)){
+      return gameOver();
+    }
+
+    worm.unshift({x:nx,y:ny});
+
+    // comer naranja
+    const idx = oranges.findIndex(o=>o.x===nx && o.y===ny);
+    if(idx >= 0){
+      oranges.splice(idx,1);
+      grow += 2;
+      score += 10;
+      chew();
+
+      if(score > high){
+        high = score;
+        localStorage.setItem("orangeMunchHigh", String(high));
+      }
+
+      // activar portal
+      if(oranges.length === 0){
+        portal.active = true;
+        beep(980,0.08,"triangle",0.08);
+        beep(650,0.08,"triangle",0.08);
+      }
+    }
+
+    // portal -> next level
+    if(portal.active && nx===portal.x && ny===portal.y){
+      score += 50;
+      if(score > high){
+        high = score;
+        localStorage.setItem("orangeMunchHigh", String(high));
+      }
+      return nextLevel();
+    }
+
+    if(grow > 0) grow--;
+    else worm.pop();
+
+    updateHUD();
+  }
+
+  function loop(t){
+    requestAnimationFrame(loop);
+    if(!running || paused) return;
+    if(t - lastTick >= tickMs){
+      lastTick = t;
+      step();
+      draw("");
+    }
+  }
+
+  // INIT
+  startLevel(1);
+  updateHUD();
+  draw("Orange Munch 🍊🐛\nPulsa Iniciar");
+  requestAnimationFrame(loop);
+
+  // desbloqueo extra
+  document.addEventListener("click", unlockAudio, { once:true });
+  document.addEventListener("pointerdown", unlockAudio, { once:true });
+  document.addEventListener("touchstart", unlockAudio, { once:true, passive:true });
+})();
+</script>
+</body>
+</html>
